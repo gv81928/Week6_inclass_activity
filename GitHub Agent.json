@@ -1,0 +1,664 @@
+{
+  "name": "GitHub Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "github-agent-webhook",
+        "options": {}
+      },
+      "id": "11a878cd-97b4-4c06-bf7f-f961ec425f68",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        -1696,
+        208
+      ],
+      "webhookId": "github-agent-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PLANNER AGENT: Analyzes webhook event and decides action\n// Handle both direct JSON and body-wrapped formats\nconst event = $json.body || $json;\n\nconst action = event.pull_request ? 'review_code' : \n              event.issue ? 'analyze_issue' : \n              event.action === 'labeled' && event.label?.name === 'ready-to-implement' ? 'draft_pr' :\n              'unknown';\n\nreturn {\n  ...event,\n  agent_decision: action,\n  event_type: event.pull_request ? 'pull_request' : event.issue ? 'issue' : 'unknown',\n  timestamp: new Date().toISOString(),\n  workflow_step: 'planner'\n};"
+      },
+      "id": "8f1f37d0-cb02-47f0-8d41-73a39e6f28c2",
+      "name": "Planner Agent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        -1504,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.action_type }}",
+              "value2": "review_code"
+            }
+          ]
+        }
+      },
+      "id": "d8c5298b-0a35-4ad0-8aed-f0dbb4f220dc",
+      "name": "Route: Code Review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -1296,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.action_type }}",
+              "value2": "analyze_issue"
+            }
+          ]
+        }
+      },
+      "id": "cf382fbd-200e-48e0-9bda-8fe87e926c10",
+      "name": "Route: Issue Analysis?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -1296,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.action_type }}",
+              "value2": "draft_pr"
+            }
+          ]
+        }
+      },
+      "id": "4b0c5dcb-835c-4b15-ba7a-4bfd81e4dfc1",
+      "name": "Route: Draft PR?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -1296,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// REVIEWER AGENT: Analyze code in pull request\nconst pr = $json.pull_request;\nconst diffs = $json.pull_request?.changes || 0;\n\nreturn {\n  ...($json),\n  analysis: {\n    files_changed: pr?.changed_files || 0,\n    additions: pr?.additions || 0,\n    deletions: pr?.deletions || 0,\n    review_points: [\n      'Code quality and style',\n      'Test coverage',\n      'Security vulnerabilities',\n      'Performance concerns',\n      'Documentation completeness'\n    ]\n  },\n  workflow_step: 'reviewer'\n};"
+      },
+      "id": "49874956-6a99-4d42-8470-9ee68b211fe3",
+      "name": "Reviewer Agent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        -1104,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// REVIEWER AGENT: Analyze issue details\nconst issue = $json.issue;\n\nreturn {\n  ...($json),\n  analysis: {\n    title: issue?.title,\n    body_length: issue?.body?.length || 0,\n    clarity_check: {\n      has_description: !!issue?.body,\n      is_actionable: (issue?.body || '').length > 20,\n      has_reproducible_steps: (issue?.body || '').toLowerCase().includes('step')\n    },\n    missing_info: [\n      'Environment details',\n      'Expected vs actual behavior',\n      'Steps to reproduce'\n    ].filter(info => !(issue?.body || '').includes(info))\n  },\n  workflow_step: 'reviewer'\n};"
+      },
+      "id": "32c01f38-8e16-44a9-8878-345b5c902438",
+      "name": "Reviewer Agent (Issue)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        -1104,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WRITER AGENT: Draft PR based on issue\nconst issue = $json.issue;\n\nreturn {\n  ...($json),\n  draft: {\n    title: `[WIP] Implement: ${issue?.title || 'Feature'}`,\n    body: `Closes #${issue?.number}\\n\\n## Changes\\n${issue?.body || 'To be implemented'}\\n\\n## Type of Change\\n- [ ] Bug fix\\n- [ ] New feature\\n- [ ] Breaking change\\n\\n## Checklist\\n- [ ] Tests added\\n- [ ] Documentation updated\\n- [ ] Self-review completed`,\n    branch: `feature/${issue?.number}-${(issue?.title || 'feature').toLowerCase().replace(/\\s+/g, '-')}`\n  },\n  workflow_step: 'writer'\n};"
+      },
+      "id": "33160cec-dee9-4b01-b071-af6005548409",
+      "name": "Writer Agent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        -1104,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// GATEKEEPER AGENT: Verify safety and prepare for approval\n// Does NOT execute - only prepares for human review\n\nconst action_type = $json.agent_decision;\nconst analysis = $json.analysis;\nconst draft = $json.draft;\n\nconst checks = {\n  is_sensitive: (draft?.body || '').toLowerCase().includes('secret') || \n                (draft?.body || '').toLowerCase().includes('password'),\n  might_break_prod: (analysis?.deletions || 0) > 100,\n  unsure_safety: !analysis?.review_points\n};\n\nreturn {\n  ...($json),\n  gatekeeper_check: {\n    action: action_type,\n    safety_verified: !Object.values(checks).some(v => v),\n    warnings: Object.keys(checks).filter(k => checks[k]),\n    requires_human_approval: true,\n    approval_reason: action_type === 'review_code' ? 'Code review comment to be posted' :\n                     action_type === 'analyze_issue' ? 'Issue enhancement to be applied' :\n                     action_type === 'draft_pr' ? 'PR to be created' : 'Unknown action'\n  },\n  workflow_step: 'gatekeeper'\n};"
+      },
+      "id": "27931ee8-2354-4c10-8c3f-64181261cdc4",
+      "name": "Gatekeeper Agent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        -896,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:3000/approval",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"action_type\": \"{{ $json.agent_decision }}\", \"content\": {{ JSON.stringify($json) }}, \"timestamp\": \"{{ new Date().toISOString() }}\" }",
+        "options": {}
+      },
+      "id": "17806f06-f588-4ee8-95b0-50f1fcc354e3",
+      "name": "Send to Gatekeeper (Manual Approval)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -704,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "unit": "seconds"
+      },
+      "id": "130f0ebc-9beb-4541-92d0-2d47abb6b90d",
+      "name": "Wait for Human Approval",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [
+        -496,
+        208
+      ],
+      "webhookId": "cb9e2af7-2cd7-4fb9-985c-ac6dc069d9df"
+    },
+    {
+      "parameters": {
+        "url": "=http://localhost:3000/api/approvals/{{ $('Send to Gatekeeper (Manual Approval)').json.approvalId }}",
+        "options": {}
+      },
+      "id": "e99920e3-ed17-4035-bbc5-881cac3f283b",
+      "name": "Fetch Approval Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -368,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.status }}",
+              "value2": "approved"
+            }
+          ]
+        }
+      },
+      "id": "12f89a5e-3e3c-493b-99b6-0240af60ea8a",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -208,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.action_type }}",
+              "value2": "review_code"
+            }
+          ]
+        }
+      },
+      "id": "a787f1e4-de21-4998-aeda-590e8ea11d12",
+      "name": "Route to Execute: Code Review",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.action_type }}",
+              "value2": "analyze_issue"
+            }
+          ]
+        }
+      },
+      "id": "070d23e2-7824-438b-8083-999f17137874",
+      "name": "Route to Execute: Issue",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        0,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.action_type }}",
+              "value2": "draft_pr"
+            }
+          ]
+        }
+      },
+      "id": "9892f61c-c712-4de8-b05e-97d22ce1b585",
+      "name": "Route to Execute: PR",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "review",
+        "owner": "={{ $json.repository.owner.login }}",
+        "repository": "={{ $json.repository.name }}",
+        "additionalFields": {}
+      },
+      "id": "41849d08-2110-43df-baa1-fc186e0808a2",
+      "name": "Execute: Post Code Review",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1,
+      "position": [
+        208,
+        0
+      ],
+      "webhookId": "31976cbc-a3be-4dd5-81ce-434a31a02120",
+      "credentials": {
+        "githubApi": {
+          "id": "AnqunJJNaYB98kYd",
+          "name": "GitHub account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "edit",
+        "owner": "={{ $json.repository.owner.login }}",
+        "repository": "={{ $json.repository.name }}",
+        "editFields": {}
+      },
+      "id": "b6dd3ef4-4a85-4b66-b51a-7dd85c35a10e",
+      "name": "Execute: Enhance Issue",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1,
+      "position": [
+        208,
+        208
+      ],
+      "webhookId": "501e38a4-b116-44a8-accb-672f7fd6eb59",
+      "credentials": {
+        "githubApi": {
+          "id": "AnqunJJNaYB98kYd",
+          "name": "GitHub account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.github.com/repos/{{ $json.repository.owner.login }}/{{ $json.repository.name }}/pulls",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=token {{ $env."
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github.v3+json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "title",
+              "value": "={{ $json.draft.title }}"
+            },
+            {
+              "name": "body",
+              "value": "={{ $json.draft.body }}"
+            },
+            {
+              "name": "head",
+              "value": "={{ $json.draft.branch }}"
+            },
+            {
+              "name": "base",
+              "value": "main"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "9f5aea01-0e8b-49df-908f-48658180033e",
+      "name": "Execute: Create PR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        208,
+        400
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "UUgipLmPRZkflhOM",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "3258b0f6-d070-42f5-8d33-8bcc5df57122",
+      "name": "Response to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        400,
+        208
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Planner Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Planner Agent": {
+      "main": [
+        [
+          {
+            "node": "Route: Code Review?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Route: Issue Analysis?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Route: Draft PR?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route: Code Review?": {
+      "main": [
+        [
+          {
+            "node": "Reviewer Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route: Issue Analysis?": {
+      "main": [
+        [
+          {
+            "node": "Reviewer Agent (Issue)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route: Draft PR?": {
+      "main": [
+        [
+          {
+            "node": "Writer Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reviewer Agent": {
+      "main": [
+        [
+          {
+            "node": "Gatekeeper Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reviewer Agent (Issue)": {
+      "main": [
+        [
+          {
+            "node": "Gatekeeper Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Writer Agent": {
+      "main": [
+        [
+          {
+            "node": "Gatekeeper Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gatekeeper Agent": {
+      "main": [
+        [
+          {
+            "node": "Send to Gatekeeper (Manual Approval)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to Gatekeeper (Manual Approval)": {
+      "main": [
+        [
+          {
+            "node": "Wait for Human Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for Human Approval": {
+      "main": [
+        [
+          {
+            "node": "Fetch Approval Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Approval Status": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Route to Execute: Code Review",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Route to Execute: Issue",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Route to Execute: PR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Response to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route to Execute: Code Review": {
+      "main": [
+        [
+          {
+            "node": "Execute: Post Code Review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Response to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route to Execute: Issue": {
+      "main": [
+        [
+          {
+            "node": "Execute: Enhance Issue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Route to Execute: PR": {
+      "main": [
+        [
+          {
+            "node": "Execute: Create PR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Response to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute: Post Code Review": {
+      "main": [
+        [
+          {
+            "node": "Response to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute: Enhance Issue": {
+      "main": [
+        [
+          {
+            "node": "Response to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute: Create PR": {
+      "main": [
+        [
+          {
+            "node": "Response to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "0e3bfd49-7a25-43d3-a6d5-e5d87e70c44f",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "9bd3a9891c2c871ba829cbf62329676f60e71341e3cf64b0a148b4422ddccabf"
+  },
+  "id": "utOwniLdepcFIoQy",
+  "tags": []
+}
